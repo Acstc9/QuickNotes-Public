@@ -1,0 +1,9 @@
+.DS_Store
+__pycache__/
+*.pyc
+Mac/*
+!Mac/Start.command
+!Mac/example.txt
+!Mac/notes.py
+!Mac/test_notes.py
+*.zip
