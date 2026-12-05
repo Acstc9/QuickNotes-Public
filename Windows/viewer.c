@@ -10,9 +10,8 @@ typedef struct {int l,t,r,b;} Rect;
 typedef struct {H hwnd;U msg;UP wp;L lp;U time;Point pt;U priv;} Msg;
 typedef struct {U style;L (*proc)(H,U,UP,L);int a,b;H inst,icon,cursor,bg;const W *menu,*name;} Class;
 typedef struct {H dc;int erase;Rect r;int restore,update;unsigned char reserved[32];} Paint;
-typedef struct {U size;H hwnd;U id,flags,msg;H icon;W tip[128];U state,mask;W info[256];U ver;W title[64];U infoFlags;unsigned char guid[16];H balloon;} Tray;
 typedef struct {U size,mask;int min,max;U page;int pos,track;} Scroll;
-_Static_assert(sizeof(Tray)==976 && sizeof(Msg)==48 && sizeof(Class)==72 && sizeof(Paint)==72,"Win64 ABI");
+_Static_assert(sizeof(Msg)==48 && sizeof(Class)==72 && sizeof(Paint)==72,"Win64 ABI");
 API H GetModuleHandleW(const W*),CreateMutexW(H,int,const W*),CreateThread(H,UP,U(*)(void*),H,U,U*),GlobalAlloc(U,UP),GlobalLock(H);
 API U GetLastError(void),GetEnvironmentVariableW(const W*,W*,U);
 API void ExitProcess(U),Sleep(U);
@@ -21,7 +20,7 @@ API H GlobalFree(H),CreateFileW(const W*,U,U,H,U,U,H);
 API int ReadFile(H,void*,U,U*,H),WriteFile(H,const void*,U,U*,H);
 API H LoadIconW(H,const W*),LoadCursorW(H,const W*),CreateWindowExW(U,const W*,const W*,U,int,int,int,int,H,H,H,H),CreatePopupMenu(void),BeginPaint(H,Paint*),SetClipboardData(U,H);
 API unsigned short RegisterClassW(const Class*);
-API U RegisterWindowMessageW(const W*);
+API H FindWindowW(const W*,const W*);
 API L DefWindowProcW(H,U,UP,L),DispatchMessageW(Msg*);
 API int PostMessageW(H,U,UP,L),GetMessageW(Msg*,H,U,U),TranslateMessage(Msg*),ShowWindow(H,int),IsWindowVisible(H),SetForegroundWindow(H),SetWindowTextW(H,const W*),RegisterHotKey(H,int,U,U),UnregisterHotKey(H,int),MessageBoxW(H,const W*,const W*,U),GetCursorPos(Point*),AppendMenuW(H,U,UP,const W*),TrackPopupMenu(H,U,int,int,int,H,Rect*),DestroyMenu(H),InvalidateRect(H,Rect*,int),GetClientRect(H,Rect*),EndPaint(H,Paint*),FillRect(H,Rect*,H),SetScrollInfo(H,int,Scroll*,int),GetScrollInfo(H,int,Scroll*),OpenClipboard(H),EmptyClipboard(void),CloseClipboard(void),SetProcessDPIAware(void);
 API short GetKeyState(int);
@@ -30,7 +29,6 @@ API UP SetTimer(H,UP,U,H);
 API int DwmSetWindowAttribute(H,U,const void*,U);
 static int bar=20,blink=1;
 API void PostQuitMessage(int);
-API int Shell_NotifyIconW(U,Tray*);
 API H CreateCompatibleDC(H),CreateCompatibleBitmap(H,int,int),SelectObject(H,H),GetStockObject(int),CreateFontW(int,int,int,int,int,U,U,U,U,U,U,U,U,const W*);
 API int DeleteObject(H),DeleteDC(H),BitBlt(H,int,int,int,int,H,int,int,U),SetBkMode(H,int),GetTextExtentPoint32W(H,const W*,int,Point*),TextOutW(H,int,int,const W*,int),MoveToEx(H,int,int,Point*),LineTo(H,int,int),GetDeviceCaps(H,int),GetTextMetricsW(H,void*);
 API U SetTextColor(H,U),SetTextAlign(H,U);
@@ -39,8 +37,6 @@ static H win,dc,fonts[3][129];
 enum { MIN_SIZE=8, DEFAULT_SIZE=10, MAX_SIZE=40 };
 static int fontSize=DEFAULT_SIZE;
 static W sizePath[1024];
-static Tray tray;
-static U restart;
 static W note[1048577],path[1024];
 static int width,height,offset,total,px,online=-1,hasNote;
 void *memset(void *p,int c,UP n){volatile unsigned char *d=p;while(n--)*d++=c;return p;}
@@ -209,9 +205,11 @@ static void copySource(void){
  if(h)GlobalFree(h);CloseClipboard();
 }
 static void toggle(void){if(IsWindowVisible(win))ShowWindow(win,0);else{ShowWindow(win,9);SetForegroundWindow(win);}}
-static int addTray(void){return Shell_NotifyIconW(0,&tray);}
 static L proc(H h,U m,UP w,L l){
- if(restart&&m==restart){if(!addTray())ShowWindow(h,9);return 0;}
+ // Only the focused window receives this shortcut. Alt may generate WM_SYSKEYDOWN.
+ if((m==0x100||m==0x104)&&w=='Q'&&GetKeyState(17)<0&&GetKeyState(18)<0){
+  PostQuitMessage(0);return 0;
+ }
  switch(m){
  // Draw the entire frame ourselves. Retain native drag and edge resizing.
  case 0x83:return 0; // WM_NCCALCSIZE
@@ -243,11 +241,18 @@ static L proc(H h,U m,UP w,L l){
  case 0x10:ShowWindow(h,0);return 0;
  case 0x112:if((w&0xfff0)==0xf020){ShowWindow(h,0);return 0;}break;
  case 0x312:toggle();return 0;
- case 0x8100:
-  if(l==0x202)toggle();
-  if(l==0x205){Point p;GetCursorPos(&p);H menu=CreatePopupMenu();AppendMenuW(menu,0,1,L"Exit");SetForegroundWindow(h);
-   int id=TrackPopupMenu(menu,0x102,p.x,p.y,0,h,0);DestroyMenu(menu);PostMessageW(h,0,0,0);if(id==1)PostQuitMessage(0);}
+ case 0x7b:{ // WM_CONTEXTMENU, including Shift+F10
+  Point p={(short)l,(short)(l>>16)};
+  if(l==-1&&!GetCursorPos(&p))return 0;
+  H menu=CreatePopupMenu();
+  if(!menu)return 0;
+  AppendMenuW(menu,0,1,L"Exit QuickNotes\tCtrl+Alt+Q");
+  SetForegroundWindow(h);
+  int id=TrackPopupMenu(menu,0x102,p.x,p.y,0,h,0);
+  DestroyMenu(menu);
+  if(id==1)PostQuitMessage(0);
   return 0;
+ }
  case 0x8101:{int keep=0;if(!__atomic_load_n(&pendingNote,__ATOMIC_ACQUIRE))return 0;if(hasNote){
    int i=0;while(note[i]&&note[i]==incoming[i])i++;
    if(!note[i])keep=offset; // Appending text should not interrupt reading.
@@ -279,7 +284,14 @@ static void fail(const W*s){MessageBoxW(0,s,L"QuickNotes",16);ExitProcess(1);}
 void mainCRTStartup(void){
  SetProcessDPIAware();
  H mutex=CreateMutexW(0,0,L"Local\\QuickNotes.Native");
- if(mutex&&GetLastError()==183)fail(L"Already running. Press Ctrl+Alt+N.");
+ if(!mutex)fail(L"Cannot initialize QuickNotes.");
+ if(GetLastError()==183){
+  // Relaunch always restores the window, even if another app owns the hotkey.
+  H existing=FindWindowW(L"QuickNotesNative",0);
+  if(!existing)existing=FindWindowW(L"QuickNotesSetup",0);
+  if(!existing)fail(L"QuickNotes is starting. Please try again.");
+  ShowWindow(existing,9);SetForegroundWindow(existing);ExitProcess(0);
+ }
  U n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,960);
  if(!n||n>=960)fail(L"Cannot locate LocalAppData.");
  setupMac(n);
@@ -299,14 +311,11 @@ void mainCRTStartup(void){
  DwmSetWindowAttribute(win,34,&noBorder,4);
  DwmSetWindowAttribute(win,33,&square,4);
  SetTimer(win,1,480,0);
- restart=RegisterWindowMessageW(L"TaskbarCreated");
- tray.size=sizeof(tray);tray.hwnd=win;tray.id=1;tray.flags=7;tray.msg=0x8100;tray.icon=icon;copy(tray.tip,L"QuickNotes  |  Ctrl+Alt+N");
- if(!addTray())fail(L"Cannot create tray icon.");
- if(!RegisterHotKey(win,1,0x4003,'N'))MessageBoxW(win,L"Ctrl+Alt+N is busy. Click the tray icon instead.",L"QuickNotes",48);
+ if(!RegisterHotKey(win,1,0x4003,'N'))MessageBoxW(win,L"Ctrl+Alt+N is busy. Open QuickNotes.exe again to show the window.",L"QuickNotes",48);
  ShowWindow(win,5);
  H thread=CreateThread(0,0,pollWorker,0,0,0);
- if(!thread){Shell_NotifyIconW(2,&tray);fail(L"Cannot start sync.");}
+ if(!thread){fail(L"Cannot start sync.");}
  CloseHandle(thread);
  Msg msg;while(GetMessageW(&msg,0,0,0)>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
- UnregisterHotKey(win,1);Shell_NotifyIconW(2,&tray);ExitProcess(0);
+ UnregisterHotKey(win,1);ExitProcess(0);
 }
